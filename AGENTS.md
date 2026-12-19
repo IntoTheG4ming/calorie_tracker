@@ -35,6 +35,17 @@ PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Googl
 - Prima di toccare logica crypto/sync: leggi il changelog v1.9.9 in `README.md` e le funzioni `decryptWithMigration`, `getUserSessionPassword`, `getStoredMeals`, `syncFromGoogleSheets`, handler `saveProfileBtn` e `confirmUnlockBtn` in `app.js`.
 - Lo storico completo è in `git log` (33+ commit, v1.9.2 → v1.9.9).
 
+## Aggiornamento automatico di AGENTS.md (OBBLIGATORIO)
+- **Ogni sessione che modifica il progetto DEVE aggiornare questo file automaticamente**, nello stesso turno di lavoro e con lo stesso commit (o subito dopo, mai lasciarlo obsolete).
+- Da aggiornare a ogni modifica:
+  - **Versione corrente** e stato di sincronizzazione (local / origin / Pages)
+  - File aggiunti, rimossi o con ruolo cambiato (sezione "File principali")
+  - Modifiche all'architettura: chiavi di crittografia, schemi dei fogli Google, flussi di sync, modelli AI
+  - **Problemi aperti**: rimuovere quelli risolti, aggiungere quelli nuovi scoperti
+  - Nuove convenzioni di lavoro o trappole dell'ambiente scoperte durante il task
+- Mantenere il file sintetico: **sostituire** le informazioni obsolete invece di accumularle (lo storico vive in `git log` e nel changelog del `README.md`).
+- Se un cambiamento rende errata una sezione di questo file, correggerla subito: istruzioni obsolete sono peggio di assenti.
+
 ## Ambiente (Windows + NextCloud UNC)
 - Workspace su path UNC `\\192.168.1.210\...`: `git config --global safe.directory` già impostato per questo path.
 - **Node.js NON installato**. Per il check sintassi usare il runtime Node di VS Code:
