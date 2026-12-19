@@ -1,4 +1,4 @@
-# 🥗 Voice Calorie Tracker PWA - v1.9.8
+# 🥗 Voice Calorie Tracker PWA - v1.9.9
 
 ![PWA Ready](https://img.shields.io/badge/PWA-Ready-10b981?style=flat-square&logo=pwa)
 ![Gemini AI](https://img.shields.io/badge/AI-Gemini%20Flash-8e44ad?style=flat-square&logo=google)
@@ -191,6 +191,21 @@ Puoi registrare un pasto a voce tramite Siri o widget creando un Comando Rapido 
 
 4. Assegna un nome al Comando Rapido (es. *"Registra Pasto"*).
 5. Pronuncia *"Ehi Siri, Registra Pasto"* per avviare la dettatura automatica.
+
+---
+
+## 📝 Changelog
+
+### v1.9.9 — Fix critici hashing password e aggiornamenti PWA
+* 🔐 **Rimesso il doppio hashing delle password**: il client invia già l'hash SHA-256, quindi `Codice.gs` non lo ricalcola più (il doppio hash rendeva lo sblocco impossibile dopo la sincronizzazione cloud).
+* 🔑 **Chiave di crittografia canonica unificata**: hash SHA-256 singolo per tutti i profili, con **migrazione automatica** dei dati legacy (password in chiaro pre v1.9.8, hash doppio, chiavi biometriche) e ri-cifratura al primo sblocco.
+* 🛡️ **Protezione anti-perdita dati**: se la decifrazione di un blob cloud fallisce o il cloud è vuoto, i dati locali **non** vengono sovrascritti; il blob viene invece ripopolato sul cloud.
+* ☁️ **Chiave API Gemini preservata nel cloud**: nuova colonna `ApiKeyCifrata` nel foglio `Profili` con migrazione automatica dell'header (la chiave non si perde più a ogni sync).
+* ⚙️ **Service Worker network-first** per gli asset della app: chi ha la PWA installata riceve gli aggiornamenti senza dover reinstallare; cache bumped a `v1.9.9`.
+* 🧹 Modifica profilo: il campo password non mostra più l'hash salvato (vuoto = mantieni la password attuale) e i pasti non si ereditano più creare un nuovo profilo.
+
+### v1.9.8 e precedenti
+Cronologia completa nei commit del repository (`git log`).
 
 ---
 

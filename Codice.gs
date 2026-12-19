@@ -62,17 +62,20 @@ function getOrInitSheet(name) {
   return sheet;
 }
 
-// --- Helper per hash password SHA-256 ---
-function hashPasswordSHA256(pwd) {
-  var digest = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
-    Utilities.newBlob(pwd).getBytes()
-  );
-  var hex = digest.map(function (b) {
-    var h = ('0' + b.toString(16)).slice(-2);
-    return h;
-  }).join('');
-  return hex;
+// --- Helper per l'header del foglio Profili (9 colonne dalla v1.9.9) ---
+function getProfilesHeader() {
+  return ["Nome", "Genere", "Eta", "Altezza", "Peso", "LivelloAttivita", "Password", "BioCred", "ApiKeyCifrata"];
+}
+
+// --- Migrazione dell'header del foglio Profili se vecchio (8 colonne) ---
+function ensureProfilesHeader(pSheet) {
+  if (pSheet.getLastRow() === 0) return;
+  var currentHeader = pSheet.getRange(1, 1, 1, pSheet.getLastColumn()).getValues()[0];
+  if (currentHeader.length < 9) {
+    var header = getProfilesHeader();
+    pSheet.insertColumnsAfter(currentHeader.length, 9 - currentHeader.length);
+    pSheet.getRange(1, 1, 1, 9).setValues([header]);
+  }
 }
 
 // --- GESTIONE LETTURA (GET) ---
@@ -85,6 +88,7 @@ function doGet(e) {
   // 1. Lettura Profili
   if (target === "profiles") {
     var pSheet = getOrInitSheet("Profili");
+    ensureProfilesHeader(pSheet);
     var pData = pSheet.getDataRange().getDisplayValues();
     var profiles = {};
     for (var i = 1; i < pData.length; i++) {
@@ -98,6 +102,7 @@ function doGet(e) {
           activityLevel: String(pData[i][5]).trim() || "sedentary",
           password: String(pData[i][6] || "").trim(),
           bioCred: String(pData[i][7] || "").trim(),
+          apiKeyEncrypted: String(pData[i][8] || "").trim(),
         };
       }
     }
@@ -113,8 +118,9 @@ function doGet(e) {
   for (var j = 1; j < mData.length; j++) {
     var rowUser = String(mData[j][0]).trim().toLowerCase();
     if (!targetUser || rowUser === targetUser) {
-      // Controlla sia la nuova posizione (colonna 11) sia quella vecchia (colonna 9) per compatibilità
-      var blobValue = mData[j][11] || mData[j][9];
+      // Blob cifrato solo alla nuova posizione (colonna 11). La vecchia colonna 9 ora
+      // contiene le Fibre: leggerla come blob causerebbe falsi positivi e perdita dati.
+      var blobValue = mData[j][11];
       if (blobValue) {
         meals.push({
           user: String(mData[j][0]).trim(),
@@ -165,9 +171,14 @@ function doPost(e) {
             newPData.push(pData[i]);
           }
         }
+        // Le righe vecchie potrebbero avere 8 colonne: completale a 9 per il setValues
+        newPData = newPData.map(function (row) {
+          while (row.length < 9) row.push("");
+          return row;
+        });
         pSheet.clearContents();
         if (newPData.length > 0) {
-          pSheet.getRange(1, 1, newPData.length, 8).setValues(newPData);
+          pSheet.getRange(1, 1, newPData.length, 9).setValues(newPData);
         }
 
         var mSheet = getOrInitSheet("Pasti");
@@ -190,21 +201,13 @@ function doPost(e) {
 
       var profilesObj = contents.profiles || {};
       var rows = [
-        [
-          "Nome",
-          "Genere",
-          "Eta",
-          "Altezza",
-          "Peso",
-          "LivelloAttivita",
-          "Password",
-          "BioCred",
-        ],
+        getProfilesHeader(),
       ];
 
       Object.keys(profilesObj).forEach(function (uName) {
         var p = profilesObj[uName];
-        var pwHash = p.password ? hashPasswordSHA256(p.password) : "";
+        // Il client invia già l'hash SHA-256 della password: qui va salvato COSI' COM'è,
+        // senza ricalcolare l'hash (il doppio hash rendeva la password.unlock impossibile).
         rows.push([
           uName,
           p.gender,
@@ -212,13 +215,14 @@ function doPost(e) {
           p.heightCm,
           p.weightKg,
           p.activityLevel,
-          pwHash,
+          p.password || "",
           p.bioCred || "",
+          p.apiKeyEncrypted || "",
         ]);
       });
 
       pSheet.clearContents();
-      pSheet.getRange(1, 1, rows.length, 8).setValues(rows);
+      pSheet.getRange(1, 1, rows.length, 9).setValues(rows);
 
       return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
         .setMimeType(ContentService.MimeType.JSON);
@@ -239,7 +243,8 @@ function doPost(e) {
         }
       }
 
-      if (contents.encryptedBlob) {
+      // Protezione anti-sovrascrittura: un blob vuoto non deve cancellare i dati cloud.
+      if (contents.encryptedBlob && String(contents.encryptedBlob).trim() !== "") {
         rowsToKeep.push([
           user,
           "blob",
@@ -284,7 +289,8 @@ function doPost(e) {
     }
 
     if (action === "add") {
-      if (contents.encryptedBlob) {
+      // Protezione anti-sovrascrittura: un blob vuoto non deve cancellare i dati cloud.
+      if (contents.encryptedBlob && String(contents.encryptedBlob).trim() !== "") {
         var allData = mSheet.getDataRange().getDisplayValues();
         var updatedRows = [];
         if (allData.length > 0) updatedRows.push(allData[0]);

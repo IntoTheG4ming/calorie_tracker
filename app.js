@@ -79,14 +79,54 @@ function isUserUnlocked(username) {
   return sessionStorage.getItem(`unlocked_${username}`) === "true";
 }
 
+// --- CHIAVE CRITTOGRAFICA CANONICA E MIGRAZIONE DA FORMATI LEGACY ---
+// La password canonica per la crittografia è l'hash SHA-256 (o "" per profili solo-biometria).
+// I dati salvati dalle versioni precedenti possono essere cifrati con la password in chiaro
+// o con chiavi legacy: si provano tutte le chiavi note e, se la decifrazione riesce,
+// i dati vengono di nuovo cifrati con la chiave canonica.
+const HASH_REGEX = /^[a-f0-9]{64}$/i;
+// SHA-256 della stringa vuota: identifica i profili "solo biometria" creati dalla v1.9.8
+const EMPTY_PASSWORD_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+function looksLikeHash(value) {
+  return HASH_REGEX.test(String(value || '').trim());
+}
+
+// Chiavi legacy disponibili nella sessione (es. la password in chiaro inserita allo sblocco)
+let legacyCryptoKeys = [];
+
 function getUserSessionPassword(username) {
-  const profiles = getProfiles();
-  const profile = profiles[username];
-  if (!profile) return "";
   const sessPass = sessionStorage.getItem(`pass_${username}`);
   if (sessPass !== null) return sessPass;
-  if (profile.password) return profile.password;
+  const profiles = getProfiles();
+  const profile = profiles[username];
+  if (profile && looksLikeHash(profile.password)) return String(profile.password).trim();
   return `bio_protected_${username.trim().toLowerCase()}`;
+}
+
+// Tenta la decifrazione con più chiavi (canonica + legacy). Restituisce { data, key } o null.
+async function decryptWithMigration(cipherText, username) {
+  if (!cipherText) return null;
+  const profiles = getProfiles();
+  const profile = profiles[username];
+  const candidates = [];
+  const push = (k) => {
+    // La chiave vuota "" è legittima per i profili "solo biometria" delle versioni precedenti
+    if (k === null || k === undefined) return;
+    if (!candidates.includes(k)) candidates.push(k);
+  };
+  push(getUserSessionPassword(username));
+  if (profile) push(String(profile.password || '').trim());
+  legacyCryptoKeys.forEach(push);
+  // I profili "solo biometria" della v1.9.8 hanno come password l'hash della stringa vuota,
+  // ma i dati precedenti potevano essere cifrati con la chiave vuota ""
+  if (profile && profile.password === EMPTY_PASSWORD_HASH) push("");
+  push(`bio_protected_${username.trim().toLowerCase()}`);
+
+  for (const key of candidates) {
+    const dec = await decryptData(cipherText, key, username);
+    if (dec !== null) return { data: dec, key: key };
+  }
+  return null;
 }
 
 // --- CRITTOGRAFIA ZERO-KNOWLEDGE (WEB CRYPTO API AES-GCM) ---
@@ -365,9 +405,15 @@ function getStoredMealsKey() {
 async function getStoredMeals() {
   const rawData = localStorage.getItem(getStoredMealsKey());
   if (!rawData) return [];
-  const pass = getUserSessionPassword(activeUser);
-  const dec = await decryptData(rawData, pass, activeUser);
-  return Array.isArray(dec) ? dec : [];
+  const res = await decryptWithMigration(rawData, activeUser);
+  if (!res) return []; // Decifrazione fallita: NON sovrascrivere i dati locali con una lista vuota
+  const canonical = getUserSessionPassword(activeUser);
+  if (res.key !== canonical) {
+    // Dati legacy decifrati con una chiave precedente: migrazione automatica alla chiave canonica
+    await saveMeals(res.data);
+    syncToGoogleSheets("syncAll", { meals: res.data });
+  }
+  return Array.isArray(res.data) ? res.data : [];
 }
 
 async function saveMeals(meals) {
@@ -376,15 +422,20 @@ async function saveMeals(meals) {
   localStorage.setItem(getStoredMealsKey(), encryptedPayload);
 }
 
-// --- RIPRISTINO CHIAVE API DA PROFILE CLOUD CIFRATO ---
+// --- RIPRISTINO CHIAVE API DA PROFILE CLOUD CIFRATO (con migrazione chiavi legacy) ---
 async function tryRestoreApiKeyFromProfile(username) {
   const profiles = getProfiles();
   const p = profiles[username];
-  if (p && p.apiKeyEncrypted) {
-    const pass = getUserSessionPassword(username);
-    const decryptedKey = await decryptData(p.apiKeyEncrypted, pass, username);
-    if (decryptedKey && typeof decryptedKey === 'string' && decryptedKey.trim() !== '') {
-      localStorage.setItem('cal_gemini_api_key', decryptedKey.trim());
+  if (!p || !p.apiKeyEncrypted) return;
+  const res = await decryptWithMigration(p.apiKeyEncrypted, username);
+  if (res && typeof res.data === 'string' && res.data.trim() !== '') {
+    const key = res.data.trim();
+    localStorage.setItem('cal_gemini_api_key', key);
+    if (res.key !== getUserSessionPassword(username)) {
+      // Ri-cifra la chiave con quella canonica e aggiorna il cloud
+      p.apiKeyEncrypted = await encryptData(key, getUserSessionPassword(username), username);
+      saveProfilesLocally(profiles);
+      saveProfilesToCloud(profiles);
     }
   }
 }
@@ -448,14 +499,35 @@ async function syncFromGoogleSheets() {
 
     const result = await res.json();
     if (result.status === "success" && Array.isArray(result.data)) {
-      const pass = getUserSessionPassword(activeUser);
       let mealsToSave = [];
 
       if (result.data.length > 0 && result.data[0].encryptedBlob) {
-        const dec = await decryptData(result.data[0].encryptedBlob, pass, activeUser);
-        mealsToSave = Array.isArray(dec) ? dec : [];
+        const res2 = await decryptWithMigration(result.data[0].encryptedBlob, activeUser);
+        if (!res2) {
+          // Decifrazione fallita: NON sovrascrivere i dati locali con una lista vuota
+          if (statusEl) statusEl.innerText = "Sync sospesa: dati non decifrabili";
+          return;
+        }
+        mealsToSave = Array.isArray(res2.data) ? res2.data : [];
+        if (res2.key !== getUserSessionPassword(activeUser)) {
+          // Migrazione alla chiave canonica anche sul cloud
+          await saveMeals(mealsToSave);
+          syncToGoogleSheets("syncAll", { meals: mealsToSave });
+        }
       } else if (Array.isArray(result.data)) {
         mealsToSave = result.data;
+      }
+
+      // Anti-sovrascrittura: se il cloud è vuoto ma localmente esiste un blob,
+      // non sovrascriverlo con una lista vuota; ripopola il cloud se i dati sono leggibili
+      if (mealsToSave.length === 0 && localStorage.getItem(getStoredMealsKey())) {
+        const localMeals = await getStoredMeals();
+        if (localMeals.length > 0) {
+          syncToGoogleSheets("syncAll", { meals: localMeals });
+        }
+        await renderDashboard();
+        if (statusEl) statusEl.innerText = `Sincronizzato: ${activeUser}`;
+        return;
       }
 
       await saveMeals(mealsToSave);
@@ -1051,7 +1123,9 @@ async function requestUserSwitch(targetUser) {
   document.getElementById('unlockPasswordInput').value = "";
   document.getElementById('unlockError').innerText = "";
 
-  const hasPass = !!profile.password;
+  // Un profilo "solo biometria" della v1.9.8 ha come password l'hash della stringa vuota:
+  // equivale a nessuna password, quindi non mostrare il campo di sblocco
+  const hasPass = !!profile.password && profile.password !== EMPTY_PASSWORD_HASH;
   const passGroup = document.getElementById('unlockPasswordGroup');
   if (hasPass) {
     passGroup.style.display = "flex";
@@ -1095,6 +1169,7 @@ function openProfileModal(isNew = false) {
     document.getElementById('profGender').value = "male";
     document.getElementById('profActivityLevel').value = "sedentary";
     document.getElementById('profPassword').value = "";
+    document.getElementById('profPassword').placeholder = "Inserisci una password";
     bioStatusText.innerText = "";
   } else {
     modalTitle.innerText = `Modifica Profilo: ${activeUser}`;
@@ -1106,7 +1181,9 @@ function openProfileModal(isNew = false) {
     document.getElementById('profHeight').value = p.heightCm || 173;
     document.getElementById('profWeight').value = p.weightKg || 71;
     document.getElementById('profActivityLevel').value = p.activityLevel || "sedentary";
-    document.getElementById('profPassword').value = p.password || "";
+    // Non mostrare mai l'hash salvato: in modifica il campo password resta vuoto
+    document.getElementById('profPassword').value = "";
+    document.getElementById('profPassword').placeholder = "Lascia vuoto per mantenere la password attuale";
     
     const hasBio = !!localStorage.getItem(`bio_cred_${activeUser.trim().toLowerCase()}`);
     bioStatusText.innerText = hasBio ? "Biometria registrata su questo dispositivo" : "Biometria non ancora configurata";
@@ -1134,6 +1211,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('lockAppBtn').addEventListener('click', () => {
     sessionStorage.clear();
+    legacyCryptoKeys = [];
     maskDashboardForLock();
     renderProfilesGrid();
     document.getElementById('landingScreen').style.display = 'flex';
@@ -1166,8 +1244,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (bioOk) {
       const profiles = getProfiles();
       const profile = profiles[pendingUserSwitch];
+      let cryptoPass = profile && profile.password ? String(profile.password).trim() : "";
+      legacyCryptoKeys = [];
+
+      // Normalizzazione: se la password è ancora in chiaro (legacy) la si converte
+      // in hash SHA-256, conservando la vecchia chiave per migrare i dati cifrati.
+      if (cryptoPass && !looksLikeHash(cryptoPass)) {
+        legacyCryptoKeys = [cryptoPass];
+        cryptoPass = await hashPassword(cryptoPass);
+        if (profile) {
+          profile.password = cryptoPass;
+          saveProfilesLocally(profiles);
+          saveProfilesToCloud(profiles);
+        }
+      }
+
       sessionStorage.setItem(`unlocked_${pendingUserSwitch}`, "true");
-      sessionStorage.setItem(`pass_${pendingUserSwitch}`, profile ? profile.password || "" : "");
+      sessionStorage.setItem(`pass_${pendingUserSwitch}`, cryptoPass);
       document.getElementById('unlockModal').style.display = 'none';
       switchUser(pendingUserSwitch);
       pendingUserSwitch = null;
@@ -1185,10 +1278,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     const enteredPass = document.getElementById('unlockPasswordInput').value.trim();
 
     if (profile && profile.password) {
-      const hashedInput = await hashPassword(enteredPass);
-      if (hashedInput === profile.password) {
+      const inputHash = await hashPassword(enteredPass);
+      const stored = String(profile.password).trim();
+      const doubleHash = await hashPassword(inputHash);
+
+      // Compatibilità con le password salvate dalle versioni precedenti:
+      // - in chiaro (pre v1.9.8)
+      // - hash singolo SHA-256 (v1.9.8)
+      // - hash doppio SHA-256 (bug v1.9.8: client e Apps Script have ricalcolato l'hash due volte)
+      const isMatch = stored === inputHash || stored === enteredPass || stored === doubleHash;
+
+      if (isMatch) {
+        // Migrazione automatica verso la forma canonica (hash singolo)
+        if (stored !== inputHash) {
+          profile.password = inputHash;
+          saveProfilesLocally(profiles);
+          saveProfilesToCloud(profiles);
+        }
         sessionStorage.setItem(`unlocked_${pendingUserSwitch}`, "true");
-        sessionStorage.setItem(`pass_${pendingUserSwitch}`, enteredPass);
+        sessionStorage.setItem(`pass_${pendingUserSwitch}`, inputHash);
+        legacyCryptoKeys = [enteredPass]; // per decifrare i dati legacy cifrati con la password in chiaro
         document.getElementById('unlockModal').style.display = 'none';
         switchUser(pendingUserSwitch);
         pendingUserSwitch = null;
@@ -1198,7 +1307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('unlockError').style.color = "var(--danger)";
       }
     } else {
-      // No password set, rely on biometrics only
+      // Nessuna password impostata: ci si affida solo alla biometria
       sessionStorage.setItem(`unlocked_${pendingUserSwitch}`, "true");
       sessionStorage.setItem(`pass_${pendingUserSwitch}`, "");
       document.getElementById('unlockModal').style.display = 'none';
@@ -1248,11 +1357,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       targetName = enteredName;
     }
 
-    const currentMeals = await getStoredMeals();
     const enteredPass = document.getElementById('profPassword').value.trim();
     const hasBio = !!localStorage.getItem(`bio_cred_${targetName.trim().toLowerCase()}`);
+    const rawExistingPw = profiles[targetName]?.password || "";
+    let existingPw = rawExistingPw;
 
-    if (!enteredPass && !hasBio) {
+    // In modifica: password vuota = mantieni quella attuale.
+    // In creazione: obbligatorio almeno un metodo di autenticazione.
+    if (isNew && !enteredPass && !hasBio && !rawExistingPw) {
       alert("⚠️ Per salvare il profilo è OBBLIGATORIO impostare almeno un metodo di autenticazione:\n\n1. Inserisci una Password\nOPPUR\n2. Registra la Biometria con il pulsante dedicato.");
       return;
     }
@@ -1262,10 +1374,40 @@ document.addEventListener('DOMContentLoaded', async () => {
       localStorage.setItem('cal_active_user', activeUser);
     }
 
+    // Normalizzazione: la password canonica è l'hash SHA-256. Se la password esistente
+    // è legacy (in chiaro, pre v1.9.8) la si converte e si tiene la vecchia chiave
+    // come chiave legacy per migrare i dati già cifrati.
+    if (existingPw && !looksLikeHash(existingPw)) {
+      legacyCryptoKeys = [existingPw];
+      existingPw = await hashPassword(existingPw);
+    }
+
+    // Password canonica: hash SHA-256 se inserita, altrimenti si mantiene l'attuale
+    const passwordHash = enteredPass ? await hashPassword(enteredPass) : existingPw;
+
+    // Se la chiave di crittografia cambia (nuova password o migrazione da legacy),
+    // la vecchia chiave viene tenuta come chiave legacy: serve a decifrare e migrare i dati esistenti
+    const oldSessionKey = sessionStorage.getItem(`pass_${targetName}`);
+    if (oldSessionKey !== null && oldSessionKey !== passwordHash && !legacyCryptoKeys.includes(oldSessionKey)) {
+      legacyCryptoKeys.push(oldSessionKey);
+    }
+    if (rawExistingPw && rawExistingPw !== passwordHash && !legacyCryptoKeys.includes(rawExistingPw)) {
+      legacyCryptoKeys.push(rawExistingPw);
+    }
+
+    // Chiave di sessione aggiornata prima della lettura dei pasti:
+    // getStoredMeals userà la chiave canonica e migrerà i dati legacy
+    sessionStorage.setItem(`unlocked_${targetName}`, "true");
+    sessionStorage.setItem(`pass_${targetName}`, passwordHash);
+
+    // Per un nuovo profilo non si ereditano i pasti del profilo precedente
+    const currentMeals = isNew ? [] : await getStoredMeals();
+    const cryptoKeyForApiKey = passwordHash || `bio_protected_${targetName.trim().toLowerCase()}`;
+
     const localApiKey = getApiKey();
     let encryptedKey = profiles[targetName]?.apiKeyEncrypted || "";
     if (localApiKey) {
-      encryptedKey = await encryptData(localApiKey, enteredPass || `bio_protected_${targetName.trim().toLowerCase()}`, targetName);
+      encryptedKey = await encryptData(localApiKey, cryptoKeyForApiKey, targetName);
     }
 
     profiles[targetName] = {
@@ -1274,13 +1416,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       heightCm: Number(document.getElementById('profHeight').value) || 170,
       weightKg: Number(document.getElementById('profWeight').value) || 70,
       activityLevel: document.getElementById('profActivityLevel').value,
-      password: await hashPassword(enteredPass),
+      password: passwordHash,
       bioCred: localStorage.getItem(`bio_cred_${targetName.trim().toLowerCase()}`) || profiles[targetName]?.bioCred || "",
       apiKeyEncrypted: encryptedKey
     };
-
-    sessionStorage.setItem(`unlocked_${targetName}`, "true");
-    sessionStorage.setItem(`pass_${targetName}`, enteredPass);
 
     saveProfilesLocally(profiles);
     await saveProfilesToCloud(profiles);
