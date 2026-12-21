@@ -1,9 +1,9 @@
 # Issue List — Calorie Tracker PWA
 
 Audit completo del 2026-12-21 (stato di partenza: v1.9.9, commit `aa66616`).
-Obiettivo release: **v2.0.0**.
+Release: **v2.0.0** (commit `8e18e6b` + docs `a8815da`) · patch **v2.0.1**: fix D-NEW-1 scoperto dalla suite E2E.
 
-Legenda: ✅ = corretto in v2.0.0 · ⏳ = posticipato (delicato o richiede lavoro dedicato)
+Legenda: ✅ = corretto · ⏳ = posticipato (delicato o richiede lavoro dedicato)
 
 ## 🔴 Critici — sicurezza e perdita dati
 
@@ -12,6 +12,7 @@ Legenda: ✅ = corretto in v2.0.0 · ⏳ = posticipato (delicato o richiede lavo
 | I1 | Endpoint Apps Script pubblico senza autenticazione; URL di produzione hardcoded in `app.js` (repo pubblico) | Endpoint e token configurabili dalla UI (localStorage, chiavi `cal_sheets_api_url` / `cal_sheets_api_token`); `Codice.gs` verifica il token da Script Properties (`SYNC_TOKEN`, opzionale ma consigliato); GET `type=meals` richiede `user`; rimossa la riga seed "Emanuele" | ✅ |
 | I2 | XSS: interpolazione non escapata di nomi/pasti in `innerHTML`; nessuna CSP | Helper `escapeHTML()` su tutti i dati utente/AI; card pasto con `addEventListener` invece di inline `onclick`; CSP meta in `index.html`; registrazione SW spostata in `app.js` (CSP `script-src 'self'`) | ✅ |
 | I3 | Profili "solo biometria" sbloccabili con un click ("Sblocca" senza autenticazione) | Pulsante "Sblocca" nascosto per i profili senza password; rete di sicurezza nel handler `confirmUnlockBtn` | ✅ |
+| D-NEW-1 | **Segue I3, scoperto dalla suite E2E (v2.0.1)**: i profili solo-biometria salvati con `EMPTY_PASSWORD_HASH` (formato v1.9.8) si sbloccavano con password vuota: `hashPassword('')` combaciava con il valore memorizzato | Handler `confirmUnlockBtn`: check `hasRealPassword` (password valorizzata e ≠ `EMPTY_PASSWORD_HASH`) prima di accettare qualsiasi input; i profili solo-biometria cadono nella rete di sicurezza | ✅ (v2.0.1) |
 | I4 | `verifyBiometric` non confronta la credential restituita con quella registrata | Confronto `assertion.rawId` (base64) con `bio_cred_<user>`; se non corrisponde → rifiuto | ✅ |
 | I5 | Hash password SHA-256 senza salt (le hash sono anche salvate/sincronizzate) | Richiederebbe PBKDF2 per il vault + migrazione chiavi: delicato sulla crittografia | ⏳ |
 | I6 | Profilo fallback "Emanuele" con dati personali reali in repo pubblico | Rimosso `FALLBACK_PROFILES` (`getProfiles` → `{}`) e rimossa la riga seed dal foglio Profili in `Codice.gs` | ✅ |
@@ -44,6 +45,25 @@ Legenda: ✅ = corretto in v2.0.0 · ⏳ = posticipato (delicato o richiede lavo
 | I23 | `migrateTodayMeals` è un misnomer (migrata tutti i pasti, non solo oggi) | Rinominare in `migrateMealMacronutrients` | ⏳ |
 | I24 | Nessun test/lint/CI | Ambiente senza Node: richiede setup dedicato | ⏳ |
 | I25 | Il selettore data accetta date future | Validazione da aggiungere | ⏳ |
+
+## Test E2E (2026-12-21)
+
+Suite di prove end-to-end eseguita in Chrome headless (CDP) con mock dell'endpoint Apps Script: **98 controlli / 98 OK / 0 FAIL / 0 eccezioni JS**. Scenari coperti (S1–S13):
+
+- CSP applicata (`script-src 'self'`, script inline bloccati);
+- registrazione Service Worker e cache `cal-tracker-v2.0.1`;
+- CRUD profili multi-utente (creazione, modifica, eliminazione, landing grid);
+- sblocco con password errata/correcta e sessione; migrazione blob legacy + ri-cifratura con chiave canonica;
+- profili solo-biometria: rete di sicurezza e confronto `assertion.rawId` con `bio_cred_<user>` (I4);
+- parametri URL `?meal=` (coda + invio post-sblocco + cleanup URL) e `?key=` (consumo singolo);
+- anti doppio invio pasto (`mealSubmitInFlight`);
+- escaping XSS nella griglia profili e nei nomi dei pasti (`&lt;script&gt;` renderizzato, nessuno script iniettato);
+- token cloud: 403 gestito senza crash, sync con token valido;
+- `encryptData` senza fail-open (errore esplicito, mai plaintext);
+- protezione anti-sovrascrittura (blob cloud vuoto → ri-push dei dati locali);
+- wire shape del sync: POST contiene solo `encryptedBlob`, nessun dato in chiaro.
+
+Harness in `%TEMP%\caltracker_e2e` (`server.js` mock `/exec` + `/__control`, `cdp.js` driver CDP, `tests.js` suite).
 
 ## Roadmap funzionalità suggerite
 - Foto del pasto con Gemini vision

@@ -1,4 +1,4 @@
-# 🥗 Voice Calorie Tracker PWA - v2.0.0
+# 🥗 Voice Calorie Tracker PWA - v2.0.1
 
 ![PWA Ready](https://img.shields.io/badge/PWA-Ready-10b981?style=flat-square&logo=pwa)
 ![Gemini AI](https://img.shields.io/badge/AI-Gemini%20Flash-8e44ad?style=flat-square&logo=google)
@@ -195,6 +195,11 @@ Puoi registrare un pasto a voce tramite Siri o widget creando un Comando Rapido 
 ---
 
 ## 📝 Changelog
+
+### v2.0.1 — Patch di sicurezza profili solo-biometria (D-NEW-1) + suite di test E2E
+* 🔐 **D-NEW-1 (fix critico)**: i profili "solo biometria" memorizzati con `EMPTY_PASSWORD_HASH` (formato v1.9.8) potevano essere sbloccati lasciando vuota la password: `hashPassword('')` combaciava con il valore salvato. Ora il handler `confirmUnlockBtn` accetta una password solo se il profilo ne ha una **reale** (`hasRealPassword`: valorizzata e diversa da `EMPTY_PASSWORD_HASH`); i profili solo-biometria cadono nella rete di sicurezza ("Questo profilo si sblocca solo con la biometria.").
+* 🧪 **Suite di test E2E completa (98/98 controlli superati)**: prove end-to-end in Chrome headless (CDP) con mock dell'endpoint Apps Script — CSP applicata, Service Worker v2.0.1, CRUD profili, sblocco password/biometria (confronto `rawId`), migrazione blob legacy e ri-cifratura, parametri `?meal=`/`?key=`, anti doppio invio pasto, escaping XSS (griglia profili e nomi pasti), token cloud (403 gestito), `encryptData` senza fail-open, protezione anti-sovrascrittura e payload sync (solo blob cifrato).
+* Badge e cache SW (`CACHE_NAME`) bumpati a `v2.0.1`; nessuna modifica a `Codice.gs` (nessun intervento manuale richiesto su Apps Script).
 
 ### v2.0.0 — Sicurezza, biometria e Comandi Rapidi (issue list completa)
 Elenco completo dei difetti e dei relativi stati in `ISSUES.md`. Correzioni principali:

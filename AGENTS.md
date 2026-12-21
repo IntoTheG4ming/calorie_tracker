@@ -3,10 +3,10 @@
 ## Panoramica progetto
 PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Google Gemini, crittografia zero-knowledge client-side, backend serverless su Google Sheets. UI e commenti in italiano; rispondi all'utente in italiano.
 
-- **Versione corrente**: v2.0.0 (bump nel commit `8e18e6b`)
+- **Versione corrente**: v2.0.1 (patch D-NEW-1 profili solo-biometria)
 - **Repo GitHub** (pubblico): `https://github.com/IntoTheG4ming/calorie_tracker` — branch `main`
 - **Live**: `https://intotheg4ming.github.io/calorie_tracker/` (GitHub Pages, deploy automatico da `main`, ~1 min)
-- **Stato**: local == origin/main == v2.0.0 (pushato il 2026-12-21); Pages deploy automatico da `main` (~1 min)
+- **Stato**: local == origin/main == v2.0.1 (pushato il 2026-12-21); Pages deploy automatico da `main` (~1 min)
 
 ## File principali
 | File | Ruolo |
@@ -16,8 +16,8 @@ PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Googl
 | `sw.js` | Service Worker: network-first per gli asset della app, cache-first per il resto |
 | `Codice.gs` | Backend Google Apps Script (doGet/doPost, `initDatabaseSheets`) — da incollare a mano nell'editor Apps Script |
 | `manifest.json` | Manifest PWA (icone ancora da CDN esterni: non funzionano offline — limite noto I15) |
-| `README.md` | Documentazione + changelog (storico v2.0.0 e precedenti) |
-| `ISSUES.md` | Issue list dell'audit: difetti I1–I25, soluzione applicata, stato (✅/⏳) |
+| `README.md` | Documentazione + changelog (storico v2.0.1 e precedenti) |
+| `ISSUES.md` | Issue list dell'audit: difetti I1–I25 + D-NEW-1, soluzione applicata, stato (✅/⏳) |
 | `icon.svg` | Favicon locale (sostituisce il CDN esterno) |
 
 ## Architettura critica (da non rompere)
@@ -34,10 +34,11 @@ PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Googl
 - **Commit**: conventional commits con descrizione in italiano, es. `fix(v1.9.9): ...`, `feat(v2.0.0): ...`.
 - **Ogni release** va bumpata in 3 punti: badge in `index.html`, titolo+changelog in `README.md`, `CACHE_NAME` in `sw.js`.
 - **Check sintassi prima del commit** (Node non è installato — vedi ambiente).
+- **Auto-controllo prima del push** (richiesta utente, 2026-12-21): prima di ogni `git push` verificare che tutto funzioni come deve — check sintassi dei file JS modificati e, se disponibile, suite E2E (`%TEMP%\caltracker_e2e`). Non pushare mai senza questo controllo.
 - Dopo modifiche a `Codice.gs`: **ricorda all'utente** che va ri-incollato nell'editor Apps Script e creata una **nuova versione** del deployment (Deploy → Gestisci implementazioni → modifica → Nuova versione). Non è automatico.
-- Prima di toccare logica crypto/sync: leggi i changelog v1.9.9 e v2.0.0 in `README.md`, `ISSUES.md` e le funzioni `decryptWithMigration`, `getUserSessionPassword`, `getStoredMeals`, `syncFromGoogleSheets`, handler `saveProfileBtn` e `confirmUnlockBtn` in `app.js`.
+- Prima di toccare logica crypto/sync: leggi i changelog v1.9.9, v2.0.0 e v2.0.1 in `README.md`, `ISSUES.md` e le funzioni `decryptWithMigration`, `getUserSessionPassword`, `getStoredMeals`, `syncFromGoogleSheets`, handler `saveProfileBtn` e `confirmUnlockBtn` in `app.js`.
 - **`ISSUES.md` va aggiornato** a ogni fix: cambia lo stato del difetto (⏳ → ✅) e la soluzione applicata.
-- Lo storico completo è in `git log` (34+ commit, v1.9.2 → v2.0.0).
+- Lo storico completo è in `git log` (35+ commit, v1.9.2 → v2.0.1).
 
 ## Aggiornamento automatico di AGENTS.md (OBBLIGATORIO)
 - **Ogni sessione che modifica il progetto DEVE aggiornare questo file automaticamente**, nello stesso turno di lavoro e con lo stesso commit (o subito dopo, mai lasciarlo obsolete).
@@ -52,13 +53,14 @@ PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Googl
 
 ## Ambiente (Windows + NextCloud UNC)
 - Workspace su path UNC `\\192.168.1.210\...`: git dà "dubious ownership" — usare sempre `git -c safe.directory=* -C "<UNC path>" <cmd>`.
-- **TRAPPOLA**: i tool di scrittura file (`write_file`/`edit`) falliscono su UNC ("Internal error"). Workaround: `robocopy` dei file in una dir locale (es. `%TEMP%\caltracker_fix`), editare lì, e `robocopy` insense inverso per riportarli su UNC. (robocopy exit code 1 = successo.)
+- **TRAPPOLA**: i tool di scrittura file (`write_file`/`edit`) falliscono su UNC ("Internal error"). Workaround: `robocopy` dei file in una dir locale (es. `%TEMP%\caltracker_fix`), editare lì, e `robocopy` in senso inverso per riportarli su UNC. (robocopy exit code 1 = successo.)
 - **Node.js NON installato**. Per il check sintassi usare il runtime Node di VS Code:
   ```powershell
   # copiare i file in una dir locale (UNC non ammesso) e rinominare .gs in .js
   $env:ELECTRON_RUN_AS_NODE=1
   & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" --check file.js
   ```
+- **Suite E2E** (`%TEMP%\caltracker_e2e`, creata il 2026-12-21): prove end-to-end della PWA in Chrome headless — `server.js` (statico su 127.0.0.1:8123 + mock Apps Script `/exec` con token `tok-test-123` + API di controllo `/__control`), `cdp.js` (driver CDP via WebSocket; gestisce il preflight CORS OPTIONS delle fetch Gemini), `tests.js` (98 controlli, scenari S1–S13, exit 0 = tutto verde). Avvio: Chrome headless con `--remote-debugging-port=9222 --user-data-dir=<harness>\chrome-profile`; Node via runtime VS Code (`ELECTRON_RUN_AS_NODE=1`, v24.22.3). La copia di lavoro dei file app usata dalla suite è in `<harness>\app\`: se modifichi `app.js`/`index.html`/`sw.js` nel repo, replica la copia prima di rilanciare i test. Se `%TEMP` viene pulita, la suite va ricostruita da zero.
 - Identità git configurata **solo per questo repo** (`emanuelesuarez-netizen` / email del storico commit).
 - CLI `gh` non installata; il push funziona via Git Credential Manager (auth browser al primo push).
 - Shell della sessione: cmd.exe (non PowerShell). Non concatenate comandi con `echo`/separatori rumorosi; per i comandi concatenati usare `&&`.

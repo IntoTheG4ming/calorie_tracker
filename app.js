@@ -1380,10 +1380,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const profiles = getProfiles();
     const profile = profiles[pendingUserSwitch];
     const enteredPass = document.getElementById('unlockPasswordInput').value.trim();
+    const stored = profile ? String(profile.password || '').trim() : '';
+    // I profili "solo biometria" (password vuota o, v1.9.8, hash della stringa vuota)
+    // non hanno una password reale: con EMPTY_PASSWORD_HASH, hashPassword('') combacia
+    // con il valore memorizzato e lo sblocco a input vuoto dovrebbe restare impossibile.
+    const hasRealPassword = !!stored && stored !== EMPTY_PASSWORD_HASH;
 
-    if (profile && profile.password) {
+    if (profile && hasRealPassword) {
       const inputHash = await hashPassword(enteredPass);
-      const stored = String(profile.password).trim();
       const doubleHash = await hashPassword(inputHash);
 
       // Compatibilità con le password salvate dalle versioni precedenti:
