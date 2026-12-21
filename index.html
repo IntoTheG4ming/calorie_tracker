@@ -6,7 +6,8 @@
   <title>Voice Calorie Tracker</title>
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#0f172a">
-  <link rel="icon" href="https://fav.farm/🥗">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://script.google.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <style>
     :root {
       --bg: #0f172a;
@@ -240,7 +241,7 @@
   <header>
     <div>
       <h1>Calorie Tracker</h1>
-      <span class="badge">v1.9.9</span>
+      <span class="badge">v2.0.0</span>
     </div>
     <div class="header-actions">
       <button id="openAiModalBtn" class="btn-icon" title="Impostazioni Modelli AI">🤖 Modelli AI</button>
@@ -415,8 +416,18 @@
         </select>
       </div>
 
+      <div class="form-group" style="margin-top: 12px;">
+        <label>Endpoint Cloud (Google Apps Script)</label>
+        <input type="url" id="sheetsApiUrlInput" placeholder="https://script.google.com/macros/s/.../exec">
+        <input type="password" id="sheetsApiTokenInput" placeholder="Token di sincronizzazione (consigliato)" style="margin-top: 6px;">
+        <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">
+          L'URL dell'endpoint e il token si impostano qui e restano solo su questo dispositivo.
+          Lascia vuoto l'URL per disattivare la sincronizzazione cloud.
+        </div>
+      </div>
+
       <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 4px;">
-        La tua chiave API viene memorizzata in modo privato e cifrato nel tuo account personalizzato.
+        La tua chiave API viene memorizzata in modo privato e cifrata nel tuo account personalizzato.
       </div>
 
       <div class="modal-actions">
@@ -430,7 +441,7 @@
     <div class="modal-content" style="border: 1px solid #f59e0b;">
       <h2 style="color: #f59e0b;">⚠️ Chiave API Richiesta</h2>
       <p style="font-size: 0.9rem; color: #cbd5e1; line-height: 1.4; margin-bottom: 1rem;">
-        Senza la tua **Chiave API di Google Gemini**, il servizio di analisi nutrizionale con Intelligenza Artificiale <strong>non può funzionare</strong>.
+        Senza la tua <strong>Chiave API di Google Gemini</strong>, il servizio di analisi nutrizionale con Intelligenza Artificiale <strong>non può funzionare</strong>.
       </p>
       <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1.2rem;">
         Generarne una è completamente <strong>gratuito</strong> e richiede meno di un minuto su Google AI Studio.
@@ -459,35 +470,7 @@
     </div>
   </div>
 
+  <!-- La registrazione del Service Worker è in app.js (CSP script-src 'self') -->
   <script src="./app.js"></script>
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').then((registration) => {
-          registration.update();
-
-          registration.addEventListener('updatefound', () => {
-            const newWorker = registration.installing;
-            if (newWorker) {
-              newWorker.addEventListener('statechange', () => {
-                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                  console.log('Nuova versione SW rilevata. Attivazione...');
-                  newWorker.postMessage({ type: 'SKIP_WAITING' });
-                }
-              });
-            }
-          });
-        }).catch(console.error);
-
-        let refreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!refreshing) {
-            refreshing = true;
-            window.location.reload();
-          }
-        });
-      });
-    }
-  </script>
 </body>
 </html>

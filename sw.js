@@ -1,8 +1,9 @@
-const CACHE_NAME = 'cal-tracker-v1.9.9';
+const CACHE_NAME = 'cal-tracker-v2.0.0';
 const ASSETS = [
   './',
   './index.html',
   './app.js',
+  './icon.svg',
   './manifest.json'
 ];
 

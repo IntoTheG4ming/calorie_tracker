@@ -41,12 +41,8 @@ function initDatabaseSheets() {
     profilesSheet = ss.insertSheet("Profili");
   }
   if (profilesSheet.getLastRow() === 0) {
-    profilesSheet.appendRow([
-      "Nome", "Genere", "Eta", "Altezza", "Peso", "LivelloAttivita", "Password", "BioCred"
-    ]);
-    profilesSheet.appendRow([
-      "Emanuele", "male", 20, 173, 71, "sedentary", "", ""
-    ]);
+    // Nessuna riga seed: il foglio parte vuoto, i profili si creano dall'app
+    profilesSheet.appendRow(getProfilesHeader());
   }
 
   return { mealsSheet: mealsSheet, profilesSheet: profilesSheet };
@@ -78,12 +74,45 @@ function ensureProfilesHeader(pSheet) {
   }
 }
 
+// --- AUTENTICAZIONE ENDPOINT (token via Script Properties) ---
+// Il token si imposta nell'editor Apps Script: Project Settings → Script Properties → chiave SYNC_TOKEN.
+// Non va scritto in questo file (il repo è pubblico). Se non è configurato,
+// l'endpoint resta retrocompatibile (nessun blocco) per non rompere i deployment esistenti.
+function getSyncToken() {
+  try {
+    return String(PropertiesService.getScriptProperties().getProperty("SYNC_TOKEN") || "").trim();
+  } catch (e) {
+    return "";
+  }
+}
+
+function isAuthorized(receivedToken) {
+  var expected = getSyncToken();
+  if (!expected) return true; // retrocompatibilità: token non configurato
+  return String(receivedToken || "") === expected;
+}
+
+function errorResponse(message) {
+  return ContentService.createTextOutput(
+    JSON.stringify({ status: "error", message: message })
+  ).setMimeType(ContentService.MimeType.JSON);
+}
+
 // --- GESTIONE LETTURA (GET) ---
 function doGet(e) {
   initDatabaseSheets();
 
+  if (!isAuthorized(e && e.parameter && e.parameter.token)) {
+    return errorResponse("Unauthorized: token non valido");
+  }
+
   var target = (e && e.parameter && e.parameter.type) ? e.parameter.type : "meals";
   var targetUser = (e && e.parameter && e.parameter.user) ? e.parameter.user.trim().toLowerCase() : "";
+
+  // La lettura dei pasti richiede sempre l'utente: niente dump completo del foglio
+  if (target !== "profiles" && !targetUser) {
+    return errorResponse("Parametro 'user' obbligatorio per la lettura dei pasti");
+  }
 
   // 1. Lettura Profili
   if (target === "profiles") {
@@ -117,7 +146,7 @@ function doGet(e) {
 
   for (var j = 1; j < mData.length; j++) {
     var rowUser = String(mData[j][0]).trim().toLowerCase();
-    if (!targetUser || rowUser === targetUser) {
+    if (rowUser === targetUser) {
       // Blob cifrato solo alla nuova posizione (colonna 11). La vecchia colonna 9 ora
       // contiene le Fibre: leggerla come blob causerebbe falsi positivi e perdita dati.
       var blobValue = mData[j][11];
@@ -154,6 +183,11 @@ function doPost(e) {
 
   try {
     var contents = JSON.parse(e.postData.contents);
+
+    if (!isAuthorized(contents.token)) {
+      return errorResponse("Unauthorized: token non valido");
+    }
+
     var target = contents.target || "meals";
     var action = contents.action;
     var user = (contents.user || "").trim();

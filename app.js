@@ -1,16 +1,55 @@
-// --- CONFIGURAZIONE ENDPOINT (NESSUNA CHIAVE HARDCODED) ---
-const SHEETS_API_URL = "https://script.google.com/macros/s/AKfycbxnhbY1MlxA0G6HswEoievtKY-tfuZ7pgJIZCE0ER44HnYy9m_4yX1CevLwfdZbyCMp/exec";
+// --- CONFIGURAZIONE ENDPOINT (NESSUN URL DI PRODUZIONE HARDCODED) ---
+// L'URL dell'endpoint Apps Script e il token di sincronizzazione si configurano
+// dalla modale "Modelli AI" e vengono salvati in localStorage: l'endpoint reale
+// non va pubblicato nel repository pubblico.
+function getSheetsApiUrl() {
+  return (localStorage.getItem('cal_sheets_api_url') || "").trim();
+}
+
+function getSheetsApiToken() {
+  return (localStorage.getItem('cal_sheets_api_token') || "").trim();
+}
 
 function getApiKey() {
-  const params = new URLSearchParams(window.location.search);
-  const urlKey = params.get('key');
-  if (urlKey) return urlKey;
-
   const localKey = localStorage.getItem('cal_gemini_api_key');
   if (localKey && localKey.trim() !== '') return localKey.trim();
-
   return "";
 }
+
+// --- SICUREZZA: ESCAPE HTML (per ogni interpolazione in innerHTML) ---
+function escapeHTML(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+// --- PARAMETRI URL ALL'AVVIO (Siri/Comandi Rapidi: ?meal=..., ?key=...) ---
+// Letti una sola volta e rimossi dall'URL con history.replaceState:
+// niente chiavi o testi in cronologia o nella barra degli indirizzi.
+let pendingMealText = "";
+(function consumeUrlParams() {
+  const params = new URLSearchParams(window.location.search);
+  let dirty = false;
+
+  const urlKey = (params.get('key') || "").trim();
+  if (urlKey) {
+    localStorage.setItem('cal_gemini_api_key', urlKey);
+    params.delete('key');
+    dirty = true;
+  }
+
+  const mealParam = (params.get('meal') || "").trim();
+  if (mealParam) {
+    pendingMealText = mealParam;
+    params.delete('meal');
+    dirty = true;
+  }
+
+  if (dirty) {
+    const query = params.toString();
+    history.replaceState({}, "", window.location.pathname + (query ? "?" + query : ""));
+  }
+})();
 
 // --- HASH PASSWORD SHA-256 (async) ---
 async function hashPassword(raw) {
@@ -39,29 +78,19 @@ const AVATAR_COLORS = [
 ];
 
 // --- GESTIONE PROFILI ---
-const FALLBACK_PROFILES = {
-  "Emanuele": {
-    gender: "male",
-    age: 20,
-    heightCm: 173,
-    weightKg: 71,
-    activityLevel: "sedentary",
-    password: "",
-    bioCred: "",
-    apiKeyEncrypted: ""
-  }
-};
-
+// Nessun profilo di fallback nel codice: i dati personali reali non vanno
+// pubblicati nel repository. La landing parte vuota e i profili si creano
+// dall'UI o si sincronizzano dal cloud.
 function getProfiles() {
   const stored = localStorage.getItem('cal_profiles_cloud');
-  return stored ? JSON.parse(stored) : FALLBACK_PROFILES;
+  return stored ? JSON.parse(stored) : {};
 }
 
 function saveProfilesLocally(profiles) {
   localStorage.setItem('cal_profiles_cloud', JSON.stringify(profiles));
 }
 
-let activeUser = localStorage.getItem('cal_active_user') || "Emanuele";
+let activeUser = localStorage.getItem('cal_active_user') || "";
 let pendingUserSwitch = null;
 
 // --- VERIFICA SE PROFILO È PROTETTO ED È SBLOCCATO ---
@@ -148,7 +177,14 @@ function base64ToBuffer(base64) {
   return bytes.buffer;
 }
 
+// Cache in memoria della chiave derivata: PBKDF2 (100k iterazioni) è costoso
+// e veniva ricalcolato a ogni encrypt/decrypt. La cache vive solo nella sessione.
+const cryptoKeyCache = new Map();
+
 async function deriveCryptoKey(password, username) {
+  const cacheKey = `${String(username).toLowerCase()}|${password || "default_unlocked_pass"}`;
+  if (cryptoKeyCache.has(cacheKey)) return cryptoKeyCache.get(cacheKey);
+
   const enc = new TextEncoder();
   const salt = enc.encode(`cal_tracker_salt_${username.toLowerCase()}`);
   const keyMaterial = await window.crypto.subtle.importKey(
@@ -158,7 +194,7 @@ async function deriveCryptoKey(password, username) {
     false,
     ["deriveKey"]
   );
-  return window.crypto.subtle.deriveKey(
+  const key = await window.crypto.subtle.deriveKey(
     {
       name: "PBKDF2",
       salt: salt,
@@ -170,6 +206,8 @@ async function deriveCryptoKey(password, username) {
     false,
     ["encrypt", "decrypt"]
   );
+  cryptoKeyCache.set(cacheKey, key);
+  return key;
 }
 
 async function encryptData(dataObj, password, username) {
@@ -187,8 +225,10 @@ async function encryptData(dataObj, password, username) {
       iv: bufferToBase64(iv)
     });
   } catch (err) {
+    // Mai fallire "open": restituire i dati in chiaro violerebbe la garanzia
+    // zero-knowledge. Meglio un errore esplicito.
     console.error("Errore crittografia:", err);
-    return JSON.stringify(dataObj);
+    throw new Error("Critturazione non riuscita: " + err.message);
   }
 }
 
@@ -361,7 +401,14 @@ async function verifyBiometric(username) {
     }
 
     const assertion = await navigator.credentials.get(options);
-    return !!assertion;
+    if (!assertion) return false;
+    // Verifica che la credential restituita corrisponda a quella registrata:
+    // senza allowCredentials il browser potrebbe accettare un'altra credential
+    if (rawIdBase64 && bufferToBase64(assertion.rawId) !== rawIdBase64) {
+      console.warn("Credential biometrica non corrispondente a quella registrata.");
+      return false;
+    }
+    return true;
   } catch (err) {
     console.warn("Verifica biometrica annullata o fallita:", err);
     return false;
@@ -424,27 +471,32 @@ async function saveMeals(meals) {
 
 // --- RIPRISTINO CHIAVE API DA PROFILE CLOUD CIFRATO (con migrazione chiavi legacy) ---
 async function tryRestoreApiKeyFromProfile(username) {
-  const profiles = getProfiles();
-  const p = profiles[username];
-  if (!p || !p.apiKeyEncrypted) return;
-  const res = await decryptWithMigration(p.apiKeyEncrypted, username);
-  if (res && typeof res.data === 'string' && res.data.trim() !== '') {
-    const key = res.data.trim();
-    localStorage.setItem('cal_gemini_api_key', key);
-    if (res.key !== getUserSessionPassword(username)) {
-      // Ri-cifra la chiave con quella canonica e aggiorna il cloud
-      p.apiKeyEncrypted = await encryptData(key, getUserSessionPassword(username), username);
-      saveProfilesLocally(profiles);
-      saveProfilesToCloud(profiles);
+  try {
+    const profiles = getProfiles();
+    const p = profiles[username];
+    if (!p || !p.apiKeyEncrypted) return;
+    const res = await decryptWithMigration(p.apiKeyEncrypted, username);
+    if (res && typeof res.data === 'string' && res.data.trim() !== '') {
+      const key = res.data.trim();
+      localStorage.setItem('cal_gemini_api_key', key);
+      if (res.key !== getUserSessionPassword(username)) {
+        // Ri-cifra la chiave con quella canonica e aggiorna il cloud
+        p.apiKeyEncrypted = await encryptData(key, getUserSessionPassword(username), username);
+        saveProfilesLocally(profiles);
+        await saveProfilesToCloud(profiles);
+      }
     }
+  } catch (err) {
+    console.warn("Ripristino chiave API dal cloud non riuscito:", err);
   }
 }
 
 // --- SINCRONIZZAZIONE PROFILI E BIOMETRIA (CLOUD) ---
 async function syncProfilesFromCloud() {
-  if (!SHEETS_API_URL) return;
+  const apiUrl = getSheetsApiUrl();
+  if (!apiUrl) return;
   try {
-    const res = await fetch(`${SHEETS_API_URL}?type=profiles&t=${Date.now()}`, {
+    const res = await fetch(`${apiUrl}?type=profiles&token=${encodeURIComponent(getSheetsApiToken())}&t=${Date.now()}`, {
       method: "GET",
       redirect: "follow"
     });
@@ -469,13 +521,14 @@ async function syncProfilesFromCloud() {
 }
 
 async function saveProfilesToCloud(profiles) {
-  if (!SHEETS_API_URL) return;
+  const apiUrl = getSheetsApiUrl();
+  if (!apiUrl) return;
   try {
-    await fetch(SHEETS_API_URL, {
+    await fetch(apiUrl, {
       method: "POST",
       mode: "no-cors",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: "profiles", profiles: profiles })
+      body: JSON.stringify({ target: "profiles", token: getSheetsApiToken(), profiles: profiles })
     });
   } catch (err) {
     console.warn("Invio profili al cloud fallito:", err);
@@ -484,12 +537,13 @@ async function saveProfilesToCloud(profiles) {
 
 // --- SINCRONIZZAZIONE PASTI (CLOUD) ---
 async function syncFromGoogleSheets() {
-  if (!SHEETS_API_URL || !isUserUnlocked(activeUser)) return;
+  const apiUrl = getSheetsApiUrl();
+  if (!apiUrl || !isUserUnlocked(activeUser)) return;
   const statusEl = document.getElementById('syncStatus');
   if (statusEl) statusEl.innerText = `Sincronizzazione (${activeUser})...`;
 
   try {
-    const fetchUrl = `${SHEETS_API_URL}?type=meals&user=${encodeURIComponent(activeUser)}&t=${Date.now()}`;
+    const fetchUrl = `${apiUrl}?type=meals&user=${encodeURIComponent(activeUser)}&token=${encodeURIComponent(getSheetsApiToken())}&t=${Date.now()}`;
     const res = await fetch(fetchUrl, {
       method: "GET",
       redirect: "follow"
@@ -541,13 +595,15 @@ async function syncFromGoogleSheets() {
 }
 
 async function syncToGoogleSheets(action, payload) {
-  if (!SHEETS_API_URL || !isUserUnlocked(activeUser)) return;
+  const apiUrl = getSheetsApiUrl();
+  if (!apiUrl || !isUserUnlocked(activeUser)) return;
   try {
     const pass = getUserSessionPassword(activeUser);
     const meals = payload.meals || (payload.meal ? [payload.meal] : []);
     const encryptedBlob = await encryptData(meals, pass, activeUser);
 
-    await fetch(SHEETS_API_URL, {
+    // Nel body va SOLO il blob cifrato: niente array di pasti in chiaro sul wire
+    await fetch(apiUrl, {
       method: "POST",
       mode: "no-cors",
       headers: { "Content-Type": "application/json" },
@@ -555,8 +611,8 @@ async function syncToGoogleSheets(action, payload) {
         target: "meals",
         action: action,
         user: activeUser,
-        encryptedBlob: encryptedBlob,
-        ...payload
+        token: getSheetsApiToken(),
+        encryptedBlob: encryptedBlob
       })
     });
   } catch (err) {
@@ -579,7 +635,7 @@ async function renderDashboard() {
   }
 
   const profiles = getProfiles();
-  const profile = profiles[activeUser] || FALLBACK_PROFILES["Emanuele"];
+  const profile = profiles[activeUser] || null;
   const { bmr, tdee } = calculateMetricsFor(profile);
 
   const allMeals = await getStoredMeals();
@@ -645,16 +701,19 @@ async function renderDashboard() {
 
     mealCard.innerHTML = `
       <div class="meal-info">
-        <span class="meal-type">${meal.type || 'Pasto'} • ${mealPct}% TDEE</span>
-        <span class="meal-name">${meal.name}${gramsDisplay}</span>
-        <span class="meal-macros">${macrosDisplay}</span>
+        <span class="meal-type">${escapeHTML(meal.type || 'Pasto')} • ${mealPct}% TDEE</span>
+        <span class="meal-name">${escapeHTML(meal.name)}${escapeHTML(gramsDisplay)}</span>
+        <span class="meal-macros">${escapeHTML(macrosDisplay)}</span>
       </div>
       <div style="display:flex; align-items:center; gap: 8px;">
-        <span class="meal-calories">${meal.calories} kcal</span>
-        <button class="edit-btn" onclick="editMeal('${meal.id}')" title="Modifica pasto" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:1rem;">✎</button>
-        <button class="delete-btn" onclick="deleteMeal('${meal.id}')" title="Elimina pasto">✕</button>
+        <span class="meal-calories">${escapeHTML(meal.calories)} kcal</span>
+        <button class="edit-btn" title="Modifica pasto" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:1rem;">✎</button>
+        <button class="delete-btn" title="Elimina pasto">✕</button>
       </div>
     `;
+    // Listener via addEventListener: niente inline onclick con dati interpolati
+    mealCard.querySelector('.edit-btn').addEventListener('click', () => editMeal(meal.id));
+    mealCard.querySelector('.delete-btn').addEventListener('click', () => deleteMeal(meal.id));
     listContainer.appendChild(mealCard);
   });
 }
@@ -872,13 +931,14 @@ async function deleteProfile(targetUser) {
   sessionStorage.removeItem(`unlocked_${targetUser}`);
   sessionStorage.removeItem(`pass_${targetUser}`);
 
-  if (SHEETS_API_URL) {
+  const apiUrl = getSheetsApiUrl();
+  if (apiUrl) {
     try {
-      await fetch(SHEETS_API_URL, {
+      await fetch(apiUrl, {
         method: "POST",
         mode: "no-cors",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: "profiles", action: "deleteProfile", user: targetUser, profiles: profiles })
+        body: JSON.stringify({ target: "profiles", action: "deleteProfile", user: targetUser, token: getSheetsApiToken(), profiles: profiles })
       });
     } catch (err) {
       console.warn("Richiesta eliminazione profilo al cloud fallita:", err);
@@ -917,10 +977,10 @@ function renderProfilesGrid() {
 
     card.innerHTML = `
       <div class="profile-avatar" style="background: ${bgGradient};">
-        ${firstLetter}
+        ${escapeHTML(firstLetter)}
         ${isProtected ? '<div class="profile-badge-lock">🔒</div>' : ''}
       </div>
-      <span class="profile-name">${name}</span>
+      <span class="profile-name">${escapeHTML(name)}</span>
     `;
 
     card.addEventListener('click', () => {
@@ -947,6 +1007,18 @@ async function onAuthenticationSuccess() {
   await tryRestoreApiKeyFromProfile(activeUser);
   await renderDashboard();
   syncFromGoogleSheets();
+  consumePendingMeal();
+}
+
+// --- COMANDO RAPIDO ?meal=... (Siri / Comandi Rapidi iOS) ---
+// Il testo messo in coda all'avvio viene inviato dopo lo sblocco del profilo
+function consumePendingMeal() {
+  if (!pendingMealText) return;
+  const text = pendingMealText;
+  pendingMealText = "";
+  const input = document.getElementById('mealTextInput');
+  if (input) input.value = text;
+  handleMealSubmission(text);
 }
 
 // --- ESECUZIONE API GEMINI CON FALLBACK AUTOMATICO ---
@@ -974,15 +1046,30 @@ Schema JSON richiesto:
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: inputText }] }],
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      generationConfig: { responseMimeType: "application/json" }
-    })
-  });
+  // Timeout 30s: senza AbortController una richiesta bloccata lascia la UI appesa
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: inputText }] }],
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: { responseMimeType: "application/json" }
+      })
+    });
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error(`Timeout: il modello ${modelName} non ha risposto entro 30 secondi`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     const errData = await response.json().catch(() => ({}));
@@ -1025,7 +1112,11 @@ function showMissingKeyWarning() {
 }
 
 // --- AGGIUNTA PASTO ---
+let mealSubmitInFlight = false;
+
 async function handleMealSubmission(text) {
+  // Anti doppio invio (doppio tap/Enter): una sola analisi in volo alla volta
+  if (mealSubmitInFlight) return;
   if (!isUserUnlocked(activeUser)) {
     alert("Devi prima sbloccare il profilo per aggiungere un pasto.");
     requestUserSwitch(activeUser);
@@ -1043,11 +1134,12 @@ async function handleMealSubmission(text) {
   statusEl.innerText = `Analisi per ${activeUser}...`;
   statusEl.style.color = "var(--accent)";
 
+  mealSubmitInFlight = true;
   try {
     const result = await analyzeMealWithGemini(text);
 
     const newMeal = {
-      id: "meal_" + Date.now(),
+      id: "meal_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8),
       date: currentDate,
       type: result.mealType || "Pasto",
       name: result.mealDescription || text,
@@ -1079,6 +1171,8 @@ async function handleMealSubmission(text) {
     console.error(err);
     statusEl.innerText = "Errore: " + err.message;
     statusEl.style.color = "var(--danger)";
+  } finally {
+    mealSubmitInFlight = false;
   }
 }
 
@@ -1141,6 +1235,11 @@ async function requestUserSwitch(targetUser) {
     tryBioBtn.style.display = "none";
   }
 
+  // Profilo "solo biometria": nascondi il pulsante "Sblocca" a password,
+  // altrimenti il profilo si aprirebbe con un solo click senza autenticazione
+  const confirmBtn = document.getElementById('confirmUnlockBtn');
+  confirmBtn.style.display = hasPass ? "" : "none";
+
   document.getElementById('unlockModal').style.display = "flex";
   return false;
 }
@@ -1195,6 +1294,11 @@ function openProfileModal(isNew = false) {
 document.addEventListener('DOMContentLoaded', async () => {
   checkAndRefreshDate();
   maskDashboardForLock();
+
+  if (!getSheetsApiUrl()) {
+    const statusEl = document.getElementById('syncStatus');
+    if (statusEl) statusEl.innerText = "Cloud non configurato";
+  }
 
   populateUserSelect();
   renderProfilesGrid();
@@ -1307,13 +1411,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('unlockError').style.color = "var(--danger)";
       }
     } else {
-      // Nessuna password impostata: ci si affida solo alla biometria
-      sessionStorage.setItem(`unlocked_${pendingUserSwitch}`, "true");
-      sessionStorage.setItem(`pass_${pendingUserSwitch}`, "");
-      document.getElementById('unlockModal').style.display = 'none';
-      switchUser(pendingUserSwitch);
-      pendingUserSwitch = null;
-      await onAuthenticationSuccess();
+      // Profilo senza password: lo sblocco avviene SOLO tramite biometria.
+      // Il pulsante "Sblocca" è nascosto in requestUserSwitch; qui è una rete di sicurezza.
+      document.getElementById('unlockError').innerText = "Questo profilo si sblocca solo con la biometria.";
+      document.getElementById('unlockError').style.color = "var(--danger)";
     }
   });
 
@@ -1407,14 +1508,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     const localApiKey = getApiKey();
     let encryptedKey = profiles[targetName]?.apiKeyEncrypted || "";
     if (localApiKey) {
-      encryptedKey = await encryptData(localApiKey, cryptoKeyForApiKey, targetName);
+      try {
+        encryptedKey = await encryptData(localApiKey, cryptoKeyForApiKey, targetName);
+      } catch (err) {
+        console.error("Crittografia chiave API fallita:", err);
+      }
     }
+
+    // Validazione numerica con clamp: evita valori assurdi (0, negativi, testi)
+    const clampNum = (val, min, max, fallback) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    };
 
     profiles[targetName] = {
       gender: document.getElementById('profGender').value,
-      age: Number(document.getElementById('profAge').value) || 20,
-      heightCm: Number(document.getElementById('profHeight').value) || 170,
-      weightKg: Number(document.getElementById('profWeight').value) || 70,
+      age: clampNum(document.getElementById('profAge').value, 10, 120, 20),
+      heightCm: clampNum(document.getElementById('profHeight').value, 100, 250, 170),
+      weightKg: clampNum(document.getElementById('profWeight').value, 30, 400, 70),
       activityLevel: document.getElementById('profActivityLevel').value,
       password: passwordHash,
       bioCred: localStorage.getItem(`bio_cred_${targetName.trim().toLowerCase()}`) || profiles[targetName]?.bioCred || "",
@@ -1441,20 +1552,40 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('apiKeyInput').value = getApiKey();
     document.getElementById('primaryModelSelect').value = localStorage.getItem('cal_primary_model') || "gemini-3.6-flash";
     document.getElementById('fallbackModelSelect').value = localStorage.getItem('cal_fallback_model') || "gemini-3.1-flash-lite";
+    document.getElementById('sheetsApiUrlInput').value = getSheetsApiUrl();
+    document.getElementById('sheetsApiTokenInput').value = getSheetsApiToken();
     document.getElementById('aiModal').style.display = "flex";
   });
 
   document.getElementById('closeAiModalBtn').addEventListener('click', async () => {
+    // Endpoint cloud configurabile: l'URL di produzione non vive nel repository
+    const apiUrl = document.getElementById('sheetsApiUrlInput').value.trim();
+    if (apiUrl) {
+      localStorage.setItem('cal_sheets_api_url', apiUrl);
+    } else {
+      localStorage.removeItem('cal_sheets_api_url');
+    }
+    const apiToken = document.getElementById('sheetsApiTokenInput').value.trim();
+    if (apiToken) {
+      localStorage.setItem('cal_sheets_api_token', apiToken);
+    } else {
+      localStorage.removeItem('cal_sheets_api_token');
+    }
+
     const keyVal = document.getElementById('apiKeyInput').value.trim();
     if (keyVal) {
       localStorage.setItem('cal_gemini_api_key', keyVal);
-      
-      const profiles = getProfiles();
-      if (profiles[activeUser]) {
-        const pass = getUserSessionPassword(activeUser);
-        profiles[activeUser].apiKeyEncrypted = await encryptData(keyVal, pass, activeUser);
-        saveProfilesLocally(profiles);
-        await saveProfilesToCloud(profiles);
+
+      try {
+        const profiles = getProfiles();
+        if (profiles[activeUser]) {
+          const pass = getUserSessionPassword(activeUser);
+          profiles[activeUser].apiKeyEncrypted = await encryptData(keyVal, pass, activeUser);
+          saveProfilesLocally(profiles);
+          await saveProfilesToCloud(profiles);
+        }
+      } catch (err) {
+        console.error("Crittografia chiave API fallita:", err);
       }
     } else {
       localStorage.removeItem('cal_gemini_api_key');
@@ -1464,6 +1595,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const fallback = document.getElementById('fallbackModelSelect').value;
     localStorage.setItem('cal_primary_model', primary);
     localStorage.setItem('cal_fallback_model', fallback);
+
+    const syncStatus = document.getElementById('syncStatus');
+    if (syncStatus) syncStatus.innerText = apiUrl ? "Cloud attivo" : "Cloud non configurato";
 
     document.getElementById('aiModal').style.display = "none";
   });
@@ -1552,5 +1686,35 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('cancelEditMealBtn').addEventListener('click', closeEditMealModal);
 
   await syncProfilesFromCloud();
-await migrateTodayMeals();
+  await migrateTodayMeals();
 });
+
+// --- REGISTRAZIONE SERVICE WORKER ---
+// Registrata qui e non in index.html: la CSP con script-src 'self' blocca gli script inline
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').then((registration) => {
+      registration.update();
+
+      registration.addEventListener('updatefound', () => {
+        const newWorker = registration.installing;
+        if (newWorker) {
+          newWorker.addEventListener('statechange', () => {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              console.log('Nuova versione SW rilevata. Attivazione...');
+              newWorker.postMessage({ type: 'SKIP_WAITING' });
+            }
+          });
+        }
+      });
+    }).catch(console.error);
+
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!refreshing) {
+        refreshing = true;
+        window.location.reload();
+      }
+    });
+  });
+}

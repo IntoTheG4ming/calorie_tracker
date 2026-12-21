@@ -1,4 +1,4 @@
-# 🥗 Voice Calorie Tracker PWA - v1.9.9
+# 🥗 Voice Calorie Tracker PWA - v2.0.0
 
 ![PWA Ready](https://img.shields.io/badge/PWA-Ready-10b981?style=flat-square&logo=pwa)
 ![Gemini AI](https://img.shields.io/badge/AI-Gemini%20Flash-8e44ad?style=flat-square&logo=google)
@@ -65,6 +65,7 @@ Questa procedura va eseguita una sola volta e permette di creare il tuo database
    * **Esegui come**: `Utente corrente (me@gmail.com)`
    * **Chi può accedere**: `Chiunque`
 9. Clicca su **Esegui deployment**, autorizza nuovamente se richiesto, e **copia l'URL dell'applicazione web** fornito (avrà una struttura del tipo `https://script.google.com/macros/s/.../exec`).
+10. *(Consigliato)* Proteggi l'endpoint con un token: nell'editor Apps Script vai su **Project Settings → Script Properties** e aggiungi la proprietà `SYNC_TOKEN` con un valore segreto casuale. Lo stesso valore va inserito nel campo **Token di sincronizzazione** della modale **🤖 Modelli AI** dell'app. Senza `SYNC_TOKEN` l'endpoint resta accessibile a chiunque conosca l'URL (i dati restano cifrati, ma integrità e disponibilità sono esposte).
 
 ---
 
@@ -82,14 +83,13 @@ cd calorie_tracker
 
 *(In alternativa, scarica lo ZIP del repository da GitHub ed estrailo in una cartella).*
 
-#### 2. Configura l'URL di Google Apps Script
+#### 2. Configura l'endpoint cloud nell'app
 
-Apri la cartella del progetto con un editor di testo (es. VS Code) e apri il file `app.js`. Inserisci l'URL di Google Apps Script ottenuto al PASSO 1 alla riga 2:
+L'URL dell'endpoint **non va scritto nel codice** (il repository è pubblico): si configura dall'interfaccia, su ogni dispositivo.
 
-```javascript
-const SHEETS_API_URL = "[https://script.google.com/macros/s/IL_TUO_SCRIPT_ID/exec](https://script.google.com/macros/s/IL_TUO_SCRIPT_ID/exec)";
+Avvia l'app (vedi il passo successivo), clicca su **🤖 Modelli AI** e incolla l'URL di Google Apps Script del PASSO 1 nel campo **Endpoint Cloud (Google Apps Script)**, insieme al token se ne hai impostato uno. Clicca su **Salva e Chiudi**.
 
-```
+> 💡 La configurazione vive in `localStorage` del browser: va ripetuta su ogni dispositivo che vuoi sincronizzare. Lascia vuoto l'URL per usare l'app in locale senza cloud.
 
 #### 3. Avvia un Server Web Locale
 
@@ -127,7 +127,7 @@ npx serve .
 
 Per accedere all'app da qualsiasi dispositivo ovunque ti trovi:
 
-1. Assicurati di aver aggiornato `app.js` con l'URL del tuo Apps Script.
+1. Assicurati di aver configurato l'endpoint cloud nella modale **🤖 Modelli AI** (la configurazione vale per ogni dispositivo, va ripetuta).
 2. Carica ed effettua il push dei file del progetto sul tuo repository GitHub:
 ```bash
 git add .
@@ -195,6 +195,17 @@ Puoi registrare un pasto a voce tramite Siri o widget creando un Comando Rapido 
 ---
 
 ## 📝 Changelog
+
+### v2.0.0 — Sicurezza, biometria e Comandi Rapidi (issue list completa)
+Elenco completo dei difetti e dei relativi stati in `ISSUES.md`. Correzioni principali:
+
+* 🔐 **Endpoint cloud configurabile**: rimosso l'URL di produzione hardcoded da `app.js`; si imposta dalla modale **🤖 Modelli AI** (localStorage). `Codice.gs` verifica un token opzionale (`SYNC_TOKEN` in Script Properties) e la lettura dei pasti richiede sempre il parametro `user`.
+* 🛡️ **XSS e CSP**: tutti i dati utente/AI interpolati in `innerHTML` passano da `escapeHTML()`; i pulsanti dei pasti usano `addEventListener` (niente inline `onclick`); CSP meta in `index.html`; registrazione del Service Worker spostata in `app.js` (`script-src 'self'`).
+* 👆 **Biometria**: i profili "solo biometria" non si sbloccano più con un click (pulsante "Sblocca" nascosto senza password); `verifyBiometric` confronta la credential restituita con quella registrata.
+* 🗣️ **Comandi Rapidi `?meal=` implementati**: il testo dettato da Siri viene messo in coda e inviato dopo lo sblocco del profilo; l'URL viene pulito con `history.replaceState`. Anche il parametro `?key=` viene consumato una sola volta e rimosso dall'URL.
+* 🔒 **Crittografia senza fail-open**: `encryptData` non restituisce più i dati in chiaro se la cifratura fallisce (solleva un errore esplicito); cache in memoria della chiave PBKDF2 (niente ricalcoli a ogni encrypt/decrypt).
+* 🧹 **Nessun dato personale nel repo**: rimosso il profilo fallback "Emanuele" da `app.js` e la riga seed dal foglio Profili in `Codice.gs`.
+* 📡 **Sync e robustezza**: il POST di sync invia solo il blob cifrato (niente array di pasti in chiaro); fetch Gemini con timeout 30s (`AbortController`); anti doppio invio pasto con id univoco; validazione numerica di età/altezza/peso; favicon locale `icon.svg`; cache SW bumped a `v2.0.0`.
 
 ### v1.9.9 — Fix critici hashing password e aggiornamenti PWA
 * 🔐 **Rimesso il doppio hashing delle password**: il client invia già l'hash SHA-256, quindi `Codice.gs` non lo ricalcola più (il doppio hash rendeva lo sblocco impossibile dopo la sincronizzazione cloud).
