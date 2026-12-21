@@ -3,10 +3,10 @@
 ## Panoramica progetto
 PWA di tracciamento calorico e macronutrienti con parsing vocale/testo via Google Gemini, crittografia zero-knowledge client-side, backend serverless su Google Sheets. UI e commenti in italiano; rispondi all'utente in italiano.
 
-- **Versione corrente**: v2.0.0 (il commit di bump è l'ultimo su `main`)
+- **Versione corrente**: v2.0.0 (bump nel commit `8e18e6b`)
 - **Repo GitHub** (pubblico): `https://github.com/IntoTheG4ming/calorie_tracker` — branch `main`
 - **Live**: `https://intotheg4ming.github.io/calorie_tracker/` (GitHub Pages, deploy automatico da `main`, ~1 min)
-- **Stato**: local ahead di origin/main (commit v2.0.0 da pushare); Pages aggiornato solo dopo il push
+- **Stato**: local == origin/main == v2.0.0 (pushato il 2026-12-21); Pages deploy automatico da `main` (~1 min)
 
 ## File principali
 | File | Ruolo |
